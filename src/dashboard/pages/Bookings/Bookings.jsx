@@ -16,7 +16,6 @@ import CurrencyRupeeIcon from "@mui/icons-material/CurrencyRupee";
 import CalendarTodayOutlinedIcon from "@mui/icons-material/CalendarTodayOutlined";
 import PhoneIphoneOutlinedIcon from "@mui/icons-material/PhoneIphoneOutlined";
 import CelebrationOutlinedIcon from "@mui/icons-material/CelebrationOutlined";
-import DryCleaningOutlinedIcon from "@mui/icons-material/DryCleaningOutlined";
 import CancelOutlinedIcon from "@mui/icons-material/CancelOutlined";
 import LayersOutlinedIcon from "@mui/icons-material/LayersOutlined";
 import PaymentOutlinedIcon from "@mui/icons-material/PaymentOutlined";
@@ -52,7 +51,6 @@ import {
 } from "../../components/CustomInvoiceModal/CustomInvoiceModal";
 import {
   getAllOrders,
-  getAllServices,
   getLatestItemTimestamp,
   formatDateSafe,
 } from "../../../firebase/dbService";
@@ -100,6 +98,13 @@ export const getOrderItems = (order) => {
       itemNotes: order.notes || "",
     },
   ];
+};
+
+export const getOrderServiceQuantity = (order) => {
+  return getOrderItems(order).reduce((total, item) => {
+    const quantity = Number(item.quantity);
+    return total + (Number.isFinite(quantity) && quantity > 0 ? quantity : 1);
+  }, 0);
 };
 
 export const getOrderServiceSummary = (order) => {
@@ -246,21 +251,16 @@ const Bookings = () => {
   // Modals
   const [dialogOpen, setDialogOpen] = useState(false);
   const [selectedOrder, setSelectedOrder] = useState(null);
-  const [services, setServices] = useState([]);
 
-  // Fetch orders & services
+  // Fetch orders
   const fetchOrders = useCallback(
     async (isManualRefresh = false) => {
       if (isClient) return;
       setLoading(true);
       if (isManualRefresh) setRefreshing(true);
       try {
-        const [data, servicesList] = await Promise.all([
-          getAllOrders(),
-          getAllServices(false),
-        ]);
+        const data = await getAllOrders();
         setOrders(data || []);
-        setServices(servicesList || []);
         if (isManualRefresh) {
           toast.success("Orders refreshed successfully!");
         }
@@ -268,7 +268,7 @@ const Bookings = () => {
         if (err?.name === "AbortError" || err?.message?.includes("aborted")) {
           return;
         }
-        console.warn("Failed to load orders/services:", err);
+        console.warn("Failed to load orders:", err);
         toast.error("Failed to load orders.");
       } finally {
         setLoading(false);
@@ -400,6 +400,27 @@ const Bookings = () => {
     return requestedCount + acceptedCount + pendingCount + inProgressCount;
   }, [requestedCount, acceptedCount, pendingCount, inProgressCount]);
 
+  const completedAndDeliveredServiceQuantity = useMemo(() => {
+    return orders.reduce((total, order) => {
+      const status = (order.status || order.orderStatus || "").toLowerCase();
+      return status === "completed" || status === "delivered"
+        ? total + getOrderServiceQuantity(order)
+        : total;
+    }, 0);
+  }, [orders]);
+
+  const remainingServiceQuantity = useMemo(() => {
+    return orders.reduce((total, order) => {
+      const status = (order.status || order.orderStatus || "").toLowerCase();
+      const isRemaining =
+        status === "requested" ||
+        status === "accepted" ||
+        status === "pending" ||
+        status === "in-progress";
+      return isRemaining ? total + getOrderServiceQuantity(order) : total;
+    }, 0);
+  }, [orders]);
+
   const totalReceivedRevenue = useMemo(() => {
     return orders
       .filter(
@@ -415,48 +436,6 @@ const Bookings = () => {
       )
       .reduce((acc, o) => acc + getOrderPendingAmountNumeric(o), 0);
   }, [orders]);
-
-  // Service metrics breakdown across all catalog services
-  const serviceStats = useMemo(() => {
-    let pleating = 0;
-    let draping = 0;
-    let workshop = 0;
-    let other = 0;
-
-    services.forEach((s) => {
-      const type = String(s.serviceType || "").trim();
-      const typeLower = type.toLowerCase();
-      const nameLower = String(s.serviceName || "").toLowerCase();
-
-      if (
-        type === "Workshop" ||
-        typeLower.includes("workshop") ||
-        typeLower.includes("work shop") ||
-        nameLower.includes("workshop") ||
-        nameLower.includes("class") ||
-        nameLower.includes("training")
-      ) {
-        workshop += 1;
-      } else if (
-        type === "Draping Service" ||
-        typeLower.includes("drap") ||
-        nameLower.includes("drap") ||
-        nameLower.includes("styling")
-      ) {
-        draping += 1;
-      } else if (
-        type === "Other Service" ||
-        typeLower.includes("other") ||
-        nameLower.includes("custom")
-      ) {
-        other += 1;
-      } else {
-        pleating += 1;
-      }
-    });
-
-    return { total: services.length, pleating, draping, workshop, other };
-  }, [services]);
 
   // Tabs configured strictly with { label, value } for AppTabs
   const orderTabs = useMemo(
@@ -666,11 +645,12 @@ const Bookings = () => {
           icon={<LocalShippingOutlinedIcon />}
         />
         <StatCard
-          title="Total Services"
-          value={String(serviceStats.total)}
-          change="All catalog services"
+          title="Total Service Quantity"
+          value={String(completedAndDeliveredServiceQuantity)}
+          subValue={`/ ${remainingServiceQuantity} Remaining`}
+          change="Completed + Delivered"
           trendType="completed"
-          icon={<DryCleaningOutlinedIcon />}
+          icon={<LayersOutlinedIcon />}
         />
         <StatCard
           title="Total Revenue"
